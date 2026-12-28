@@ -154,3 +154,58 @@ def test_affiliations_error_returns_none(llm_params):
     result = paper.generate_affiliations(broken_client, llm_params)
     assert result is None
     assert paper.affiliations is None
+
+
+def test_single_digest_request(monkeypatch):
+    import json
+    import httpx
+    from hydra import compose, initialize
+    from openai import OpenAI
+    from zotero_arxiv_daily.construct_email import render_email
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    with initialize(version_base=None, config_path="../config"):
+        cfg = compose(config_name="default")
+    assert cfg.executor.max_paper_num == 10
+    requests = []
+
+    def complete(request):
+        requests.append(request)
+        message = {"role": "assistant", "content": json.dumps({
+            "tldr": "A short summary.",
+            "affiliations": ["Lab A", "Lab B", "Lab A"],
+        })}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
+
+    with OpenAI(api_key=cfg.llm.api.key, base_url=cfg.llm.api.base_url,
+                http_client=httpx.Client(transport=httpx.MockTransport(complete))) as client:
+        papers = [make_sample_paper() for _ in range(10)]
+        for paper in papers:
+            paper.generate_digest(client, cfg.llm)
+    assert len(requests) == 10
+    for request in requests:
+        assert str(request.url) == "https://api.deepseek.com/chat/completions"
+        body = json.loads(request.content)
+        assert body["model"] == "deepseek-flash"
+        assert body["thinking"] == {"type": "disabled"}
+        assert body["response_format"] == {"type": "json_object"}
+        assert "preview" in body["messages"][1]["content"]
+    email = render_email(papers)
+    assert email.count("A short summary.") == 10
+    assert email.count("Lab A, Lab B") == 10
+
+
+@pytest.mark.parametrize("response", ["", "invalid", "null", "{}", '{"tldr": 1}'])
+def test_digest_falls_back_without_retry(monkeypatch, llm_params, response):
+    calls = []
+
+    def complete(*args):
+        calls.append(args)
+        return response
+
+    monkeypatch.setattr("zotero_arxiv_daily.protocol._request_llm", complete)
+    paper = make_sample_paper()
+    paper.generate_digest(None, llm_params)
+    assert len(calls) == 1
+    assert paper.tldr == paper.abstract
+    assert paper.affiliations is None

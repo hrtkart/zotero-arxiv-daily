@@ -1,3 +1,22 @@
 defaults:
   - base
   - custom
+  - _self_
+
+# Apply the fork's daily settings after the repository's CUSTOM_CONFIG.
+llm:
+  api:
+    key: ${oc.env:DEEPSEEK_API_KEY}
+    base_url: https://api.deepseek.com
+  api_mode: chat_completion
+  generation_kwargs:
+    model: deepseek-flash
+    max_tokens: 1024
+    response_format:
+      type: json_object
+    extra_body:
+      thinking:
+        type: disabled
+
+executor:
+  max_paper_num: 10
